@@ -65,10 +65,12 @@ export function createScene(container, { onHit } = {}) {
   const cuffMat = new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.6 });
   const up = V(0, 1, 0);
   const GLOVE_R = 0.085, BAG_R = 0.28, BAG_HALF = 0.75;
-  const HIT_MARGIN = 0.04; // 판정은 눈에 보이는 것보다 4cm 너그럽게
+  const HIT_MARGIN = (globalThis.CB_TUNE || {}).HIT_MARGIN ?? 0.04; // 판정은 눈에 보이는 것보다 4cm 너그럽게
   const REACH = 0.84; // 화면 팔 길이 (위팔+아래팔)
-  const HIT_MIN_SPEED = 0.4; // m/s — 이보다 천천히 닿으면 소리 없이 그냥 닿기만
-  const K_XY = 1.3, FWD_GAIN = 1.25;
+  const HIT_MIN_SPEED = (globalThis.CB_TUNE || {}).HIT_MIN_SPEED ?? 0.4; // m/s — 이보다 천천히 닿으면 소리 없이 그냥 닿기만
+  // 실제 영상 분석: 폰이 낮으면 정면 스트레이트가 화면에선 "위로" 뻗는 팔로 보임
+  // → 방향과 상관없는 "팔 펴짐(어깨~손목 거리)"을 앞으로 나가는 양으로 쓰고, 위로 움직임은 덜 키움
+  const TUNE = Object.assign({ K_XY: 1.3, K_UP: 0.6, FWD_GAIN: 1.0, EXT_GAIN: 1.0 }, globalThis.CB_TUNE || {});
   let calib = null;
 
   function makeArm(side) {
@@ -92,7 +94,6 @@ export function createScene(container, { onHit } = {}) {
     const guardEl = V(m * 0.36, 1.1, -0.3);
     return {
       side, m, upper, fore, g, S, guard, guardEl, L1: REACH / 2, L2: REACH / 2,
-      off: V(0, 0, 0),
       tG: guard.clone(), tE: guardEl.clone(), // 목표(카메라 기준)
       dG: guard.clone(), dE: guardEl.clone(), // 화면에 그리는 값
       fG: new OneEuro3(1.5, 0.6), fE: new OneEuro3(1.0, 0.4),
@@ -101,17 +102,22 @@ export function createScene(container, { onHit } = {}) {
   }
   const arms = { left: makeArm('left'), right: makeArm('right') };
 
-  // 내 팔(미터, 어깨 기준) → 화면 좌표. 보정 때의 가드가 화면 가드 위치에 오도록 평행이동
-  function mapRel(a, r) {
-    // 앞뒤: 팔 길이 비율 × 1.25배 (카메라 깊이 추정이 실제보다 작게 나오는 편이라 가드 기준으로 더 키움)
-    // 좌우·위아래: 1.3배 고정 (크게 키우면 스트레이트가 샌드백 밑으로 빠짐)
-    const kz = REACH / calib[a.side].lenM, g = calib[a.side].wr.fwd;
-    return V(a.m * r.out * K_XY, r.up * K_XY, -(g + (r.fwd - g) * FWD_GAIN) * kz).add(a.S);
+  // 내 팔 → 화면 팔: 보정 때의 가드 자세가 화면 가드 자리에 오고, 거기서 움직인 만큼 옮김
+  function mapGlove(a, r) {
+    const g = calib[a.side].wr, kz = REACH / calib[a.side].lenM;
+    const ext = Math.hypot(r.out, r.up, r.fwd), extG = Math.hypot(g.out, g.up, g.fwd);
+    const fwd = Math.max(r.fwd - g.fwd, (ext - extG) * TUNE.EXT_GAIN);
+    const du = r.up - g.up;
+    return a.guard.clone().add(V(a.m * (r.out - g.out) * TUNE.K_XY, du * (du > 0 ? TUNE.K_UP : TUNE.K_XY), -fwd * kz * TUNE.FWD_GAIN));
+  }
+  function mapElbow(a, r) {
+    // 팔꿈치는 굽는 방향(pole)으로만 쓰므로 단순하게
+    const g = calib[a.side].el, kz = REACH / calib[a.side].lenM;
+    return a.guardEl.clone().add(V(a.m * (r.out - g.out) * TUNE.K_XY, (r.up - g.up) * TUNE.K_XY, -(r.fwd - g.fwd) * kz));
   }
   function setCalib(c) {
     calib = c;
     for (const a of Object.values(arms)) {
-      a.off = a.guard.clone().sub(mapRel(a, c[a.side].wr));
       a.fG.reset(); a.fE.reset();
       a.prevG = null; a.touching = false;
     }
@@ -121,8 +127,8 @@ export function createScene(container, { onHit } = {}) {
   function updateArm(side, wr, el, t) {
     if (!calib) return;
     const a = arms[side];
-    let G = V(...Object.values(a.fG.filter(mapRel(a, wr).add(a.off), t)));
-    const E = V(...Object.values(a.fE.filter(mapRel(a, el).add(a.off), t)));
+    let G = V(...Object.values(a.fG.filter(mapGlove(a, wr), t)));
+    const E = V(...Object.values(a.fE.filter(mapElbow(a, el), t)));
     const d = G.clone().sub(a.S);
     if (d.length() > REACH) G = a.S.clone().addScaledVector(d.normalize(), REACH);
     if (a.prevG) {
@@ -216,11 +222,12 @@ export function createScene(container, { onHit } = {}) {
   let shake = { amp: 0, t0: 0 };
   const cl = (x, m) => Math.max(-m, Math.min(m, x));
   function hitBag(v, p, s) {
-    const c = 0.09;
-    bag.wz += cl(v.x * c, 1.2); // 옆으로 밀면 옆으로 흔들
-    bag.wx += cl(-v.z * c, 1.2); // 앞으로 밀면 뒤로
-    bag.wy += cl((p.z * v.x - p.x * v.z) * c * 6, 1.5); // 옆면을 치면 비틀림
-    if (v.y > 0) bag.vy += Math.min(1.2, v.y * 0.25); // 올려 치면 들썩
+    // 무거운 샌드백: 세게 쳐도 10cm 남짓만 흔들리게 (많이 흔들리면 다음 펀치가 허공을 침)
+    const c = 0.06, MAXW = 0.3;
+    bag.wz = cl(bag.wz + v.x * c, MAXW); // 옆으로 밀면 옆으로
+    bag.wx = cl(bag.wx - v.z * c, MAXW); // 앞으로 밀면 뒤로
+    bag.wy = cl(bag.wy + (p.z * v.x - p.x * v.z) * c * 6, 1.2); // 옆면을 치면 비틀림
+    if (v.y > 0) bag.vy = Math.min(0.8, bag.vy + v.y * 0.15); // 올려 치면 들썩
     bag.flash = 0.35 + 0.4 * s;
     bag.squash = 0.06 + 0.06 * s;
     shake = { amp: 0.01 + 0.022 * s, t0: performance.now() };

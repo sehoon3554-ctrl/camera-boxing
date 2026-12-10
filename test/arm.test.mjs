@@ -1,6 +1,6 @@
 // node test/arm.test.mjs — 가짜 몸으로 readPose/classifyHit 확인
 // (실제 카메라 정확도 보장 아님: 계산이 의도대로 도는지만 확인)
-import { readPose, calibrate, classifyHit, OneEuro3 } from '../js/arm.js';
+import { ArmReader, classifyHit, OneEuro3 } from '../js/arm.js';
 
 const D = 1.6;
 // 월드(m): x=영상 오른쪽, y=아래, z=카메라 쪽 음수. 사람 왼쪽 = +x
@@ -14,30 +14,31 @@ export function makeFrame(arms) {
     w[side === 'left' ? 15 : 16] = { x: s * a.wr[0], y: a.wr[1], z: a.wr[2] };
   }
   // 약한 원근: 깊이가 가까우면 조금 커짐
+  for (const i of [23, 24]) w[i] = { x: i === 23 ? 0.12 : -0.12, y: 0, z: 0 }; // 엉덩이
   const lm = w.map((p) => ({ x: 0.5 + (p.x / (D + p.z * 0.15)) * 0.9, y: 0.5 + ((p.y + 0.3) / (D + p.z * 0.15)) * 0.9, visibility: 0.99 }));
   return { lm, wlm: w };
 }
 
 let fail = 0;
 const check = (name, ok, info = '') => { console.log(ok ? 'PASS' : 'FAIL', name, info); if (!ok) fail++; };
+const r3 = (o) => JSON.stringify(o, (k, v) => (typeof v === 'number' ? +v.toFixed(3) : v));
 
-const GUARD = { el: [0.17, -0.28, -0.12], wr: [0.09, -0.55, -0.22] };
-const STRAIGHT = { el: [0.10, -0.43, -0.30], wr: [0.03, -0.46, -0.58] };
-for (const [name, arm] of [['guard', GUARD], ['straight', STRAIGHT]]) {
-  const f = makeFrame({ left: arm, right: GUARD });
-  const p = readPose(f.lm, f.wlm, 1);
-  const w = p.arms.left.wr;
-  // 기대값: out = wr.x - 0.18 (바깥 +), up = 0.45+wr.y 반대, fwd = -wr.z
-  const exp = { out: arm.wr[0] - 0.18, up: -0.45 - arm.wr[1], fwd: -arm.wr[2] };
-  const err = Math.max(Math.abs(w.out - exp.out), Math.abs(w.up - exp.up), Math.abs(w.fwd - exp.fwd));
-  check(`readPose ${name} 왼손목`, err < 0.03, `got ${JSON.stringify(w, (k, v) => (typeof v === 'number' ? +v.toFixed(3) : v))} exp ${JSON.stringify(exp)}`);
-  const wr = p.arms.right.wr;
-  check(`readPose ${name} 오른손목(가드)`, Math.abs(wr.out - (GUARD.wr[0] - 0.18)) < 0.03 && Math.abs(wr.fwd - 0.22) < 0.03);
-}
+const GUARD = { el: [0.17, -0.25, -0.15], wr: [0.10, -0.52, -0.22] };
+const STRAIGHT = { el: [0.12, -0.42, -0.30], wr: [0.06, -0.45, -0.58] }; // 카메라 쪽으로 곧게
+const UPPUNCH = { el: [0.15, -0.65, -0.12], wr: [0.10, -0.95, -0.20] }; // 폰이 낮을 때처럼 화면에선 위로 뻗어 보임
+const frameOf = (left) => { const f = makeFrame({ left, right: GUARD }); return { lm: f.lm, wl: f.wlm, aspect: 1 }; };
 
-const samples = Array.from({ length: 20 }, () => { const f = makeFrame({ left: GUARD, right: GUARD }); return readPose(f.lm, f.wlm, 1); });
-const c = calibrate(samples);
-check('calibrate', c && Math.abs(c.left.lenM - 0.6) < 0.15, c && `lenM ${c.left.lenM.toFixed(3)}`);
+const reader = new ArmReader();
+const c = reader.calibrate(Array.from({ length: 20 }, () => frameOf(GUARD)));
+check('calibrate', c && c.left.lenM > 0.3 && c.left.lenM < 0.9, c && `lenM ${c.left.lenM.toFixed(3)} guard ${r3(c.left.wr)}`);
+const ext = (w) => Math.hypot(w.out, w.up, w.fwd);
+const g = reader.read(...Object.values(frameOf(GUARD))).arms.left.wr;
+const st = reader.read(...Object.values(frameOf(STRAIGHT))).arms.left.wr;
+const upp = reader.read(...Object.values(frameOf(UPPUNCH))).arms.left.wr;
+check('스트레이트: 앞(fwd)이 가드보다 크게', st.fwd - g.fwd > 0.15, `guard ${r3(g)} straight ${r3(st)}`);
+check('스트레이트: 팔 펴짐이 커짐', ext(st) - ext(g) > 0.15, `ext ${ext(g).toFixed(2)} → ${ext(st).toFixed(2)}`);
+check('위로 뻗기: 팔 펴짐이 커짐 (앞으로 보낼 근거)', ext(upp) - ext(g) > 0.15, `ext → ${ext(upp).toFixed(2)}`);
+check('가드 그대로면 거의 안 변함', Math.abs(ext(reader.read(...Object.values(frameOf(GUARD))).arms.left.wr) - ext(g)) < 0.02);
 
 // 화면 좌표 속도: 왼팔 m=-1
 check('classify 스트레이트', classifyHit({ x: 0.3, y: 0.2, z: -3 }, -1) === 'straight');

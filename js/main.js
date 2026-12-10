@@ -1,5 +1,5 @@
 import { PoseLandmarker, FilesetResolver } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
-import { readPose, calibrate, NAMES } from './arm.js';
+import { ArmReader, NAMES } from './arm.js';
 import { createScene } from './scene.js';
 import { createSound } from './sound.js';
 
@@ -22,12 +22,14 @@ const scene = createScene($('app'), {
 window.hitLog = [];
 window.debug = { scene };
 
-let landmarker = null, started = false;
+let landmarker = null, started = false, delegate = '';
 let phase = 'idle'; // idle → calib → play
 let calibState = { start: null, samples: [] };
 let camOn = params.get("cam") !== "0"; // 셀카 미리보기 기본으로 켬 (?cam=0 이면 끔)
 let inferMs = 0, latMs = 0, fps = 0, fpsN = 0, fpsT = performance.now();
 let lastPose = null;
+let reader = new ArmReader();
+const swap = (o) => (SWAP && o ? { left: o.right, right: o.left } : o);
 
 function show(m, c = '', s = null) {
   center.classList.remove('hide');
@@ -56,9 +58,11 @@ async function loadModel() {
   });
   try {
     landmarker = await PoseLandmarker.createFromOptions(fileset, opts('GPU'));
+    delegate = 'GPU';
   } catch (e) {
     console.warn('GPU 실패, CPU로', e);
     landmarker = await PoseLandmarker.createFromOptions(fileset, opts('CPU'));
+    delegate = 'CPU';
   }
 }
 
@@ -98,8 +102,10 @@ function onVideoFrame(_now, meta) {
 function onPose(res, t) {
   const lm = res.landmarks && res.landmarks[0];
   const wl = res.worldLandmarks && res.worldLandmarks[0];
-  const p = lm && wl ? readPose(lm, wl, video.videoWidth / video.videoHeight) : null;
-  if (p && SWAP) p.arms = { left: p.arms.right, right: p.arms.left };
+  const aspect = video.videoWidth / video.videoHeight;
+  const p = lm && wl ? reader.read(lm, wl, aspect) : null;
+  if (p) p.arms = swap(p.arms);
+  if (phase === 'calib' && p) p.frame = { lm, wl, aspect };
   lastPose = p;
   draw(lm);
   if (phase === 'calib') return stepCalib(p, t);
@@ -120,9 +126,10 @@ function stepCalib(p, t) {
   if (calibState.start === null) calibState.start = t;
   const el = t - calibState.start;
   show('가드 자세 잡아 봐', String(Math.max(1, Math.ceil(3 - el / 1000))), '두 주먹을 턱 앞에 붙이고 가만히.');
-  if (el > 1500) calibState.samples.push(p);
+  if (el > 1500) calibState.samples.push(p.frame);
   if (el >= 3000) {
-    const c = calibrate(calibState.samples);
+    reader = new ArmReader();
+    const c = swap(reader.calibrate(calibState.samples));
     if (!c) return resetCalib('다시 한 번', '가드 자세로 가만히 있어 줘.');
     scene.setCalib(c);
     phase = 'play';
@@ -170,7 +177,7 @@ function draw(lm) {
     (lastPose ? `L ${f(lastPose.arms.left.wr)}\nR ${f(lastPose.arms.right.wr)}\n` : '몸 없음\n') +
     `샌드백까지 L ${gap('left')} R ${gap('right')}\n` +
     (last ? `마지막: ${last.side} ${last.type} ${last.strength}\n` : '') +
-    `${MODEL} ${Math.round(inferMs)}ms ${Math.round(fps)}fps${SWAP ? ' swap' : ''}`;
+    `${MODEL}/${delegate} ${Math.round(inferMs)}ms ${Math.round(fps)}fps${SWAP ? ' swap' : ''}`;
 }
 
 $('camBtn').classList.toggle('on', camOn);
@@ -197,7 +204,7 @@ async function begin() {
 }
 
 const modelReady = loadModel().then(
-  () => { if (!started) show('탭해서 시작', '', '폰을 1~2m 앞에 세워 두고, 상체와 두 팔이 화면에 들어오게 서 줘. 소리를 켜 둬.'); },
+  () => { if (!started) show('탭해서 시작', '', '폰을 가슴~얼굴 높이에 세워 1.5m쯤 떨어져 서 줘 (바닥에 두면 정면 펀치가 위로 뻗는 걸로 보여서 잘 안 맞아). 상체·두 팔·허리까지 보이게, 밝은 곳에서. 소리를 켜 둬.'); },
   (e) => { console.error(e); show('모델을 못 불러왔어', '', String(e)); throw e; },
 );
 center.addEventListener('click', begin);
