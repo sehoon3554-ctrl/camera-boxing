@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#17191e">
+<title>Camera Boxing — 인식 테스트</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #17191e; overflow: hidden; touch-action: none;
+    font-family: system-ui, -apple-system, "Noto Sans KR", sans-serif; color: #fff; -webkit-user-select: none; user-select: none; }
+  #app { position: fixed; inset: 0; }
+  #hud { position: fixed; left: 10px; top: calc(8px + env(safe-area-inset-top)); font-size: 13px; line-height: 1.45;
+    text-shadow: 0 1px 2px #000; pointer-events: none; }
+  #last { font-size: 15px; font-weight: 700; }
+  #lat { opacity: .75; font-variant-numeric: tabular-nums; }
+  #btns { position: fixed; right: 8px; top: calc(8px + env(safe-area-inset-top)); display: flex; gap: 6px; }
+  #btns button { width: 38px; height: 38px; border-radius: 10px; border: 1px solid #fff3; background: #0008; color: #fff; font-size: 17px; }
+  #btns button.on { background: #c81e1ecc; }
+  #camBox { position: fixed; right: 8px; top: calc(54px + env(safe-area-inset-top)); width: 42vw; max-width: 260px;
+    border-radius: 10px; overflow: hidden; background: #000; border: 1px solid #fff3; opacity: 0; pointer-events: none; transition: opacity .15s; }
+  #camBox.show { opacity: 1; }
+  #mirror { position: relative; transform: scaleX(-1); }
+  #video, #overlay { display: block; width: 100%; }
+  #overlay { position: absolute; left: 0; top: 0; height: 100%; }
+  #debugText { margin: 0; padding: 4px 6px; font: 10px/1.35 ui-monospace, monospace; white-space: pre; color: #cfd; background: #000c; }
+  #center { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; background: #0007; padding: 24px; }
+  #center.hide { display: none; }
+  #msg { font-size: 26px; font-weight: 800; }
+  #count { font-size: 72px; font-weight: 900; margin-top: 10px; }
+  #sub { font-size: 14px; opacity: .8; margin-top: 12px; line-height: 1.5; max-width: 320px; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+<div id="app"></div>
+<div id="hud"><div id="last">펀치를 내 봐</div><div id="lat">인식 – ms</div></div>
+<div id="btns"><button id="calBtn" title="다시 보정">↺</button><button id="camBtn" title="카메라 보기">📷</button></div>
+<div id="camBox"><div id="mirror"><video id="video" playsinline muted autoplay></video><canvas id="overlay"></canvas></div><pre id="debugText"></pre></div>
+<div id="center"><div id="msg">불러오는 중…</div><div id="count"></div><div id="sub">폰을 1~2m 앞에 세워 두고, 상체와 두 팔이 화면에 들어오게 서 줘.</div></div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
