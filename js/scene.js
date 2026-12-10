@@ -37,19 +37,19 @@ export function createScene(container, { onHit } = {}) {
   // ── 샌드백: pivot(천장 고리) → bounce(위아래) → body
   const bag = { ax: 0, wx: 0, az: 0, wz: 0, ay: 0, wy: 0, by: 0, vy: 0, flash: 0, squash: 0 };
   const pivot = new THREE.Object3D();
-  pivot.position.set(0, 2.95, -0.98);
+  pivot.position.set(0, 2.95, -1.06);
   scene.add(pivot);
-  const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.55, 6), new THREE.MeshStandardMaterial({ color: 0x777777, metalness: 0.6, roughness: 0.4 }));
-  rope.position.y = -0.275;
+  const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.5, 6), new THREE.MeshStandardMaterial({ color: 0x777777, metalness: 0.6, roughness: 0.4 }));
+  rope.position.y = -0.25;
   pivot.add(rope);
   const bounce = new THREE.Object3D();
   pivot.add(bounce);
   const bagMat = new THREE.MeshStandardMaterial({ color: 0x8e2a22, roughness: 0.65, emissive: 0x000000 });
-  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 1.15, 32, 1), bagMat);
-  body.position.y = -0.55 - 0.575;
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 1.5, 32, 1), bagMat);
+  body.position.y = -0.5 - 0.75; // 길고 낮게: 바닥이 0.95m (글러브 높이보다 충분히 아래)
   bounce.add(body);
   const bandMat = new THREE.MeshStandardMaterial({ color: 0x141414, roughness: 0.8 });
-  for (const y of [0.5, -0.5]) {
+  for (const y of [0.66, -0.66]) {
     const band = new THREE.Mesh(new THREE.CylinderGeometry(0.285, 0.285, 0.07, 32), bandMat);
     band.position.y = y;
     body.add(band);
@@ -64,9 +64,11 @@ export function createScene(container, { onHit } = {}) {
   const glove = new THREE.MeshStandardMaterial({ color: 0xc81e1e, roughness: 0.35, metalness: 0.05 });
   const cuffMat = new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.6 });
   const up = V(0, 1, 0);
-  const GLOVE_R = 0.085, BAG_R = 0.28, BAG_HALF = 0.575;
+  const GLOVE_R = 0.085, BAG_R = 0.28, BAG_HALF = 0.75;
+  const HIT_MARGIN = 0.04; // 판정은 눈에 보이는 것보다 4cm 너그럽게
   const REACH = 0.84; // 화면 팔 길이 (위팔+아래팔)
-  const HIT_MIN_SPEED = 0.6; // m/s — 이보다 천천히 닿으면 소리 없이 그냥 닿기만
+  const HIT_MIN_SPEED = 0.4; // m/s — 이보다 천천히 닿으면 소리 없이 그냥 닿기만
+  const K_XY = 1.3, FWD_GAIN = 1.25;
   let calib = null;
 
   function makeArm(side) {
@@ -94,15 +96,17 @@ export function createScene(container, { onHit } = {}) {
       tG: guard.clone(), tE: guardEl.clone(), // 목표(카메라 기준)
       dG: guard.clone(), dE: guardEl.clone(), // 화면에 그리는 값
       fG: new OneEuro3(1.5, 0.6), fE: new OneEuro3(1.0, 0.4),
-      prevG: null, prevT: 0, vel: V(0, 0, 0), touching: false, lastHit: 0, lastSeen: 0,
+      prevG: null, prevT: 0, gap: 1, vel: V(0, 0, 0), touching: false, lastHit: 0, lastSeen: 0,
     };
   }
   const arms = { left: makeArm('left'), right: makeArm('right') };
 
   // 내 팔(미터, 어깨 기준) → 화면 좌표. 보정 때의 가드가 화면 가드 위치에 오도록 평행이동
   function mapRel(a, r) {
-    const k = REACH / calib[a.side].lenM;
-    return V(a.m * r.out * k, r.up * k, -r.fwd * k).add(a.S);
+    // 앞뒤: 팔 길이 비율 × 1.25배 (카메라 깊이 추정이 실제보다 작게 나오는 편이라 가드 기준으로 더 키움)
+    // 좌우·위아래: 1.3배 고정 (크게 키우면 스트레이트가 샌드백 밑으로 빠짐)
+    const kz = REACH / calib[a.side].lenM, g = calib[a.side].wr.fwd;
+    return V(a.m * r.out * K_XY, r.up * K_XY, -(g + (r.fwd - g) * FWD_GAIN) * kz).add(a.S);
   }
   function setCalib(c) {
     calib = c;
@@ -142,8 +146,9 @@ export function createScene(container, { onHit } = {}) {
   function checkHit(a) {
     const p = bagLocal(a.tG);
     const rad = Math.hypot(p.x, p.z);
-    const inY = p.y > -BAG_HALF - GLOVE_R && p.y < BAG_HALF;
-    const inside = inY && rad < BAG_R + GLOVE_R;
+    const inY = p.y > -BAG_HALF - GLOVE_R - HIT_MARGIN && p.y < BAG_HALF;
+    a.gap = rad - BAG_R - GLOVE_R; // 디버그: 샌드백 표면까지 거리(m)
+    const inside = inY && rad < BAG_R + GLOVE_R + HIT_MARGIN;
     if (inside && !a.touching) {
       a.touching = true;
       let n = rad > 1e-4 ? V(p.x / rad, 0, p.z / rad) : V(0, 0, 1);
@@ -158,7 +163,7 @@ export function createScene(container, { onHit } = {}) {
         hitBag(a.vel, p, s);
         onHit && onHit(a.side, type, s);
       }
-    } else if (!inY || rad > BAG_R + GLOVE_R + 0.03) {
+    } else if (!inY || rad > BAG_R + GLOVE_R + HIT_MARGIN + 0.03) {
       a.touching = false; // 떨어져야 다음 타격 인정
     }
   }

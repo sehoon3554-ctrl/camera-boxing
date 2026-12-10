@@ -163,10 +163,12 @@ function draw(lm) {
       octx.fill();
     }
   }
+  const gap = (side) => { const g = scene.arms[side].gap; return g <= 0 ? '닿음' : `${Math.round(g * 100)}cm`; };
   const f = (v) => `${v.out.toFixed(2)} ${v.up.toFixed(2)} ${v.fwd.toFixed(2)}`;
   const last = window.hitLog[window.hitLog.length - 1];
   $('debugText').textContent =
     (lastPose ? `L ${f(lastPose.arms.left.wr)}\nR ${f(lastPose.arms.right.wr)}\n` : '몸 없음\n') +
+    `샌드백까지 L ${gap('left')} R ${gap('right')}\n` +
     (last ? `마지막: ${last.side} ${last.type} ${last.strength}\n` : '') +
     `${MODEL} ${Math.round(inferMs)}ms ${Math.round(fps)}fps${SWAP ? ' swap' : ''}`;
 }
