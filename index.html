@@ -16,13 +16,13 @@
   #btns { position: fixed; right: 8px; top: calc(8px + env(safe-area-inset-top)); display: flex; gap: 6px; }
   #btns button { width: 38px; height: 38px; border-radius: 10px; border: 1px solid #fff3; background: #0008; color: #fff; font-size: 17px; }
   #btns button.on { background: #c81e1ecc; }
-  #camBox { position: fixed; right: 8px; top: calc(54px + env(safe-area-inset-top)); width: 42vw; max-width: 260px;
+  #camBox { position: fixed; right: 8px; top: calc(54px + env(safe-area-inset-top)); width: 32vw; max-width: 180px;
     border-radius: 10px; overflow: hidden; background: #000; border: 1px solid #fff3; opacity: 0; pointer-events: none; transition: opacity .15s; }
   #camBox.show { opacity: 1; }
   #mirror { position: relative; transform: scaleX(-1); }
   #video, #overlay { display: block; width: 100%; }
   #overlay { position: absolute; left: 0; top: 0; height: 100%; }
-  #debugText { margin: 0; padding: 4px 6px; font: 10px/1.35 ui-monospace, monospace; white-space: pre; color: #cfd; background: #000c; }
+  #debugText { margin: 0; padding: 3px 5px; font: 8.5px/1.3 ui-monospace, monospace; overflow: hidden; white-space: pre; color: #cfd; background: #000c; }
   #center { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
     text-align: center; background: #0007; padding: 24px; }
   #center.hide { display: none; }

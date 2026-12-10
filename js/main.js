@@ -25,7 +25,7 @@ window.debug = { scene };
 let landmarker = null, started = false;
 let phase = 'idle'; // idle → calib → play
 let calibState = { start: null, samples: [] };
-let camOn = false;
+let camOn = params.get("cam") !== "0"; // 셀카 미리보기 기본으로 켬 (?cam=0 이면 끔)
 let inferMs = 0, latMs = 0, fps = 0, fpsN = 0, fpsT = performance.now();
 let lastPose = null;
 
@@ -65,7 +65,7 @@ async function loadModel() {
 async function startCamera() {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
-    video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60, min: 24 } },
+    video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } },
   });
   video.srcObject = stream;
   await video.play();
@@ -166,11 +166,12 @@ function draw(lm) {
   const f = (v) => `${v.out.toFixed(2)} ${v.up.toFixed(2)} ${v.fwd.toFixed(2)}`;
   const last = window.hitLog[window.hitLog.length - 1];
   $('debugText').textContent =
-    (lastPose ? `L 손목(밖 위 앞) ${f(lastPose.arms.left.wr)}\nR 손목(밖 위 앞) ${f(lastPose.arms.right.wr)}\n` : '몸 없음\n') +
+    (lastPose ? `L ${f(lastPose.arms.left.wr)}\nR ${f(lastPose.arms.right.wr)}\n` : '몸 없음\n') +
     (last ? `마지막: ${last.side} ${last.type} ${last.strength}\n` : '') +
-    `${MODEL} · 추론 ${Math.round(inferMs)}ms · ${Math.round(fps)}fps${SWAP ? ' · swap' : ''}`;
+    `${MODEL} ${Math.round(inferMs)}ms ${Math.round(fps)}fps${SWAP ? ' swap' : ''}`;
 }
 
+$('camBtn').classList.toggle('on', camOn);
 $('camBtn').onclick = (e) => { e.stopPropagation(); setCam(!camOn); };
 $('calBtn').onclick = (e) => { e.stopPropagation(); if (started) startCalib(); };
 
@@ -184,6 +185,7 @@ async function begin() {
     await startCamera();
   } catch (e) {
     started = false;
+    console.error(e);
     return show('카메라를 못 켰어', '', `권한을 허용했는지 확인하고 다시 탭해 줘. (${e.name})`);
   }
   if (!landmarker) show('모델 불러오는 중…');
