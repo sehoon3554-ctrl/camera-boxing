@@ -2,20 +2,19 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { OneEuro3, classifyHit, feat, sub, apply, fitMapping, TYPES } from './arm.js';
-import { createArtKit } from './art.js';
+import { createArtKit, pbr } from './art.js';
+import { loadGym, createRenderPipeline } from './env.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 
 export function createScene(container, { onHit } = {}) {
-  const renderer = new THREE.WebGLRenderer({ antialias: true });
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
+  renderer.toneMappingExposure = 1.25;
   container.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x17191e);
-  scene.fog = new THREE.Fog(0x17191e, 3, 9);
+  scene.background = new THREE.Color(0x17191e); // 체육관 사진 오기 전까지
 
   const camera = new THREE.PerspectiveCamera(70, 1, 0.03, 30);
   const camBase = V(0, 1.62, 0.08);
@@ -23,55 +22,90 @@ export function createScene(container, { onHit } = {}) {
   camera.position.copy(camBase);
   camera.lookAt(camTarget);
 
-  // 조명: 체육관 천장 조명(따뜻) + 차가운 보조광 + 뒤에서 오는 테두리광(팔 윤곽) + 반사용 환경맵
+  // 조명: 실제 체육관 사진(HDRI)이 반사·간접광을 주고, 천장 형광등 방향에 그림자 만드는 주광 + 팔 윤곽 테두리광
   const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-  scene.add(new THREE.HemisphereLight(0xcfd8ff, 0x2a2018, 0.55));
-  const key = new THREE.DirectionalLight(0xfff1dc, 2.2);
-  key.position.set(0.8, 3.5, 1.2);
-  scene.add(key);
-  const rim = new THREE.DirectionalLight(0xffc49a, 1.6);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture; // 사진 로딩 전 임시
+  const hemi = new THREE.HemisphereLight(0xfff0e6, 0x5a2a24, 0.08); // 바닥(빨간 매트) 반사광
+  scene.add(hemi);
+  const key = new THREE.DirectionalLight(0xfff4e8, 2.0); // 천장 형광등
+  key.position.set(0.5, 4.2, 0.6);
+  key.target.position.set(0, 1.3, -0.8);
+  key.shadow.camera.left = -1.3; key.shadow.camera.right = 1.3;
+  key.shadow.camera.top = 1.6; key.shadow.camera.bottom = -1.8;
+  key.shadow.camera.near = 1; key.shadow.camera.far = 7;
+  key.shadow.bias = -0.0004; key.shadow.normalBias = 0.02; key.shadow.radius = 4;
+  scene.add(key, key.target);
+  const rim = new THREE.DirectionalLight(0xffd2b0, 1.1);
   rim.position.set(-1.5, 2.2, -2.5);
   scene.add(rim);
-  const fill = new THREE.DirectionalLight(0x9fb6ff, 0.5);
-  fill.position.set(2, 1, 1);
-  scene.add(fill);
-  const spot = new THREE.SpotLight(0xffe2b8, 14, 5, 0.6, 0.6);
-  spot.position.set(0, 3.4, -0.6);
-  spot.target.position.set(0, 1.4, -1.06);
-  scene.add(spot, spot.target);
   const art = createArtKit();
 
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(20, 20), new THREE.MeshStandardMaterial({ color: 0x2a2a2f, roughness: 0.95 }));
-  floor.rotation.x = -Math.PI / 2;
-  scene.add(floor);
-  const wall = new THREE.Mesh(new THREE.PlaneGeometry(20, 8), new THREE.MeshStandardMaterial({ color: 0x23252c, roughness: 1 }));
-  wall.position.set(0, 4, -4);
-  scene.add(wall);
+  // 사진 바닥 위에 샌드백·팔 그림자만 얹는 투명 바닥
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(8, 8), new THREE.ShadowMaterial({ opacity: 0.5 }));
+  ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
+  scene.add(ground);
+  loadGym(renderer, scene).then(() => { pmrem.dispose(); }).catch((e) => console.warn('gym bg', e));
 
   // ── 샌드백: pivot(천장 고리) → bounce(위아래) → body
   const bag = { ax: 0, wx: 0, az: 0, wz: 0, ay: 0, wy: 0, by: 0, vy: 0, flash: 0, squash: 0 };
   const pivot = new THREE.Object3D();
   pivot.position.set(0, 2.95, -1.06);
   scene.add(pivot);
-  const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.5, 6), new THREE.MeshStandardMaterial({ color: 0x777777, metalness: 0.6, roughness: 0.4 }));
-  rope.position.y = -0.25;
-  pivot.add(rope);
   const bounce = new THREE.Object3D();
   pivot.add(bounce);
-  const bagMat = new THREE.MeshPhysicalMaterial({ color: 0x1c1b1d, roughness: 0.5, bumpMap: art.leather, bumpScale: 0.8, clearcoat: 0.4, clearcoatRoughness: 0.35, emissive: 0x000000 });
-  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 1.5, 32, 1), bagMat);
+  // 체인 4줄 → 스위블 → 천장 (실제 헤비백 거는 방식)
+  const steel = new THREE.MeshStandardMaterial({ color: 0x9a9a9a, metalness: 1, roughness: 0.35 });
+  const linkGeo = new THREE.TorusGeometry(0.014, 0.0035, 6, 12);
+  const LINKS = 15, chains = new THREE.InstancedMesh(linkGeo, steel, 4 * LINKS), mtx = new THREE.Matrix4();
+  for (let c = 0, n = 0; c < 4; c++) {
+    const a0 = (c / 4) * Math.PI * 2 + Math.PI / 4;
+    const top = V(0, -0.08, 0), bot = V(Math.cos(a0) * 0.22, -0.5, Math.sin(a0) * 0.22);
+    const dir = bot.clone().sub(top).normalize();
+    for (let i = 0; i < LINKS; i++) {
+      const pos = top.clone().lerp(bot, (i + 0.5) / LINKS);
+      const qq = new THREE.Quaternion().setFromUnitVectors(V(0, 1, 0), dir).multiply(new THREE.Quaternion().setFromAxisAngle(V(0, 1, 0), (i % 2) * Math.PI / 2 + a0));
+      chains.setMatrixAt(n++, mtx.compose(pos, qq, V(1, 1.35, 1)));
+    }
+  }
+  chains.castShadow = true;
+  bounce.add(chains);
+  const swivel = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.1, 12), steel);
+  swivel.position.y = -0.04;
+  bounce.add(swivel);
+  const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 3, 6), steel); // 천장까지
+  rope.position.y = 1.5;
+  pivot.add(rope);
+  // 샌드백 가죽: 실제 가죽 스캔 텍스처 (Poly Haven "Fabric Leather 02", CC0)
+  const bagPBR = pbr('bag', 3, 2.5);
+  const bagMat = new THREE.MeshPhysicalMaterial({
+    color: 0x1a1819, roughness: 1, roughnessMap: bagPBR.rough, normalMap: bagPBR.nor, normalScale: new THREE.Vector2(0.9, 0.9),
+    clearcoat: 0.35, clearcoatRoughness: 0.4, emissive: 0x000000,
+  });
+  // 맞은 자리가 순간 움푹 들어감 (정점 셰이더)
+  const dent = { pos: { value: V(0, 0, 0.28) }, amt: { value: 0 } };
+  bagMat.onBeforeCompile = (sh) => {
+    sh.uniforms.dentPos = dent.pos; sh.uniforms.dentAmt = dent.amt;
+    sh.vertexShader = 'uniform vec3 dentPos; uniform float dentAmt;\n' + sh.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
+      { vec3 dd = position - dentPos; float f = exp(-dot(dd, dd) / 0.010);
+        vec2 rn = normalize(position.xz + 1e-5); transformed.xz -= rn * dentAmt * f; }`);
+  };
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 1.5, 64, 40), bagMat);
+  body.castShadow = body.receiveShadow = true;
+  const cap = new THREE.Mesh(new THREE.SphereGeometry(0.28, 48, 12, 0, Math.PI * 2, 0, Math.PI / 2), bagMat);
+  cap.scale.y = 0.12;
+  cap.position.y = 0.75;
+  cap.castShadow = true;
   body.position.y = -0.5 - 0.75; // 길고 낮게: 바닥이 0.95m (글러브 높이보다 충분히 아래)
   bounce.add(body);
+  body.add(cap);
   const bandMat = new THREE.MeshPhysicalMaterial({ color: 0x9a1018, roughness: 0.4, clearcoat: 0.5 });
   for (const y of [0.66, -0.66]) {
     const band = new THREE.Mesh(new THREE.CylinderGeometry(0.285, 0.285, 0.07, 32), bandMat);
     band.position.y = y;
     body.add(band);
   }
-  const stripe = new THREE.Mesh(new THREE.CylinderGeometry(0.284, 0.284, 0.16, 32, 1, true, -0.6, 1.2), new THREE.MeshStandardMaterial({ color: 0xd9c9a0, roughness: 0.5, metalness: 0.3 }));
-  stripe.rotation.y = 0;
-  body.add(stripe);
+
 
 
   // ── 팔: 카메라에서 읽은 내 손목·팔꿈치를 그대로 따라감
@@ -89,6 +123,7 @@ export function createScene(container, { onHit } = {}) {
   function makeArm(side) {
     const m = side === 'left' ? -1 : 1;
     const { upper, fore, elbow, glove: g } = art.makeArm(m);
+    for (const o of [upper, fore, elbow, g]) o.traverse((x) => { if (x.isMesh) x.castShadow = x.receiveShadow = true; });
     scene.add(upper, fore, elbow, g);
     const S = V(m * 0.24, 1.3, -0.1);
     const guard = V(m * 0.13, 1.37, -0.44);
@@ -193,6 +228,8 @@ export function createScene(container, { onHit } = {}) {
         const s = Math.min(1, (approach - HIT_MIN_SPEED) / 5) * 0.85 + 0.15;
         const type = classifyHit(a.vel, a.m);
         hitBag(a.vel, p, s);
+        dent.pos.value.set(p.x / (rad || 1) * BAG_R, Math.max(-BAG_HALF, Math.min(BAG_HALF, p.y)), p.z / (rad || 1) * BAG_R);
+        dent.amt.value = 0.025 + 0.035 * s;
         onHit && onHit(a.side, type, s);
       }
     } else if (!inY || rad > BAG_R + GLOVE_R + HIT_MARGIN + 0.03) {
@@ -279,13 +316,15 @@ export function createScene(container, { onHit } = {}) {
     bounce.position.y = bag.by;
     bag.flash *= Math.exp(-dt * 12);
     bag.squash *= Math.exp(-dt * 14);
-    bagMat.emissive.setRGB(bag.flash * 0.9, bag.flash * 0.35, bag.flash * 0.2);
+    bagMat.emissive.setRGB(bag.flash * 0.12, bag.flash * 0.05, bag.flash * 0.03); // 아주 살짝만
     body.scale.set(1 + bag.squash, 1 - bag.squash * 0.6, 1 + bag.squash);
+    dent.amt.value *= Math.exp(-dt * 10);
   }
 
+  const pipe = createRenderPipeline(renderer, scene, camera, key);
   function resize() {
     const w = container.clientWidth, h = container.clientHeight;
-    renderer.setSize(w, h);
+    pipe.resize(w, h);
     camera.aspect = w / h;
     // 세로 화면에서도 가로 시야 ~58°를 확보
     const vfov = (2 * Math.atan(Math.tan((29 * Math.PI) / 180) / camera.aspect) * 180) / Math.PI;
@@ -296,7 +335,7 @@ export function createScene(container, { onHit } = {}) {
   resize();
 
   // 환경 반사는 은은하게 (가죽·땀 광택만)
-  scene.traverse((o) => { if (o.material && 'envMapIntensity' in o.material) o.material.envMapIntensity = 0.45; });
+  scene.traverse((o) => { if (o.material && 'envMapIntensity' in o.material) o.material.envMapIntensity = o.material.userData.env ?? 0.8; });
 
   let last = performance.now();
   renderer.setAnimationLoop(() => {
@@ -308,11 +347,12 @@ export function createScene(container, { onHit } = {}) {
     poseArm(arms.right, dt);
     const k = Math.max(0, 1 - (now - shake.t0) / 160);
     const a = shake.amp * k * k;
-    camera.position.set(camBase.x + (Math.random() - 0.5) * 2 * a, camBase.y + (Math.random() - 0.5) * 2 * a, camBase.z);
+    const br = now / 1000; // 숨쉬는 듯한 아주 작은 흔들림
+    camera.position.set(camBase.x + Math.sin(br * 0.7) * 0.004 + (Math.random() - 0.5) * 2 * a, camBase.y + Math.sin(br * 1.6) * 0.003 + (Math.random() - 0.5) * 2 * a, camBase.z);
     camera.lookAt(camTarget);
     camera.rotateZ((Math.random() - 0.5) * a * 1.5);
-    renderer.render(scene, camera);
+    pipe.render();
   });
 
-  return { updateArm, setCalib, setPunchCalib, setHits, arms };
+  return { updateArm, setCalib, setPunchCalib, setHits, arms, get quality() { return pipe.tier; } };
 }

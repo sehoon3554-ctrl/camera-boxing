@@ -1,4 +1,4 @@
-// 선수 팔·글러브 (전부 코드로 생성 — 이미지 파일 없음)
+// 선수 팔·글러브 (모양은 코드로 생성, 가죽 표면은 실제 스캔 텍스처)
 // 레퍼런스: 프로 레이스업 글러브 — 광택 있는 가죽, 너클 쪽 두툼한 패딩, 몸통에 붙은 엄지, 긴 패드 커프,
 //          커프 안쪽 끈 + 테이프, 흰 테두리. 팔 — 운동으로 상기된 붉은 피부, 아래팔 핏줄, 근육 굴곡, 땀 광택.
 import * as THREE from 'three';
@@ -34,11 +34,11 @@ function skinMaps() {
     g.shadowBlur = 0;
   };
   const map = canvas(512, 1024, (g, w, h) => {
-    g.fillStyle = '#b06d4f'; g.fillRect(0, 0, w, h);
+    g.fillStyle = '#8a5a46'; g.fillRect(0, 0, w, h);
     for (let i = 0; i < 110; i++) { // 상기된 붉은 얼룩
       const x = rnd() * w, y = rnd() * h, r = 40 + rnd() * 140;
       const gr = g.createRadialGradient(x, y, 0, x, y, r);
-      gr.addColorStop(0, `rgba(${200 + rnd() * 40},${40 + rnd() * 30},${35 + rnd() * 20},${0.18 + rnd() * 0.3})`);
+      gr.addColorStop(0, `rgba(${170 + rnd() * 40},${50 + rnd() * 25},${45 + rnd() * 20},${0.06 + rnd() * 0.14})`);
       gr.addColorStop(1, 'rgba(200,60,50,0)');
       g.fillStyle = gr; g.fillRect(x - r, y - r, 2 * r, 2 * r);
     }
@@ -62,6 +62,20 @@ function skinMaps() {
     drawVeins(g, 'rgba(255,255,255,0.9)', 4); // 핏줄이 살짝 튀어나옴
   });
   return { map, bump };
+}
+
+// ── 실사 텍스처 (assets/*_nor.jpg, *_rough.jpg) — 로딩 전에는 매끈하게 보이다가 도착하면 바로 반영
+const loader = new THREE.TextureLoader();
+export function pbr(name, rep = 1, repY = rep) {
+  const ld = (f, srgb) => {
+    const t = loader.load(new URL(`../assets/${name}_${f}.jpg`, import.meta.url).href);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(rep, repY);
+    t.anisotropy = 8;
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  };
+  return { nor: ld('nor'), rough: ld('rough') };
 }
 
 // ── 가죽 결 (글러브·샌드백 공용)
@@ -126,13 +140,23 @@ export function createArtKit() {
   const skin = skinMaps();
   const leather = leatherBump();
   const skinMat = new THREE.MeshPhysicalMaterial({
-    map: skin.map, bumpMap: skin.bump, bumpScale: 1.5, roughness: 0.5,
-    clearcoat: 0.35, clearcoatRoughness: 0.45, // 땀 광택
-    sheen: 0.4, sheenColor: new THREE.Color(0xff9a80), sheenRoughness: 0.6,
+    map: skin.map, bumpMap: skin.bump, bumpScale: 1.5, roughness: 0.58,
+    clearcoat: 0.22, clearcoatRoughness: 0.5, // 땀 광택
+    sheen: 0.15, sheenColor: new THREE.Color(0xc89080), sheenRoughness: 0.6,
   });
+  skinMat.userData.env = 0.45; // 빨간 링 바닥 반사에 피부가 분홍으로 뜨지 않게
+  // 피부 속으로 빛이 번지는 느낌(가짜 SSS): 비스듬한 가장자리와 그늘 쪽을 붉게
+  skinMat.onBeforeCompile = (sh) => {
+    sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+      float rimS = pow(1.0 - saturate(dot(normal, normalize(vViewPosition))), 2.5);
+      reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.9, 0.35, 0.25) * (0.14 * rimS + 0.02);
+      reflectedLight.directDiffuse *= vec3(1.0, 0.92, 0.88);`);
+  };
+  // 실제 가죽 스캔 텍스처 (Poly Haven "Leather Red 03", CC0): 노멀(결) + 거칠기
+  const glovePBR = pbr('glove', 2);
   const gloveMat = new THREE.MeshPhysicalMaterial({
-    color: 0xb4121c, roughness: 0.35, bumpMap: leather, bumpScale: 0.6,
-    clearcoat: 0.8, clearcoatRoughness: 0.18,
+    color: 0x8e0d15, roughness: 1, roughnessMap: glovePBR.rough, normalMap: glovePBR.nor, normalScale: new THREE.Vector2(0.9, 0.9),
+    clearcoat: 0.45, clearcoatRoughness: 0.32, sheen: 0.2, sheenColor: new THREE.Color(0xff6a60), sheenRoughness: 0.5,
   });
   const whiteMat = new THREE.MeshPhysicalMaterial({ color: 0xf4f1ea, roughness: 0.45, clearcoat: 0.5, clearcoatRoughness: 0.3 });
   const tapeMat = new THREE.MeshStandardMaterial({

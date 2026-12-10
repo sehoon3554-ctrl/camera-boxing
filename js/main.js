@@ -247,7 +247,7 @@ function draw(lm) {
     (lastPose ? `L ${f(lastPose.arms.left.wr)}\nR ${f(lastPose.arms.right.wr)}\n` : '몸 없음\n') +
     `샌드백까지 L ${gap('left')} R ${gap('right')}\n` +
     (last ? `마지막: ${last.side} ${last.type} ${last.strength}\n` : '') +
-    `${MODEL}/${delegate} ${Math.round(inferMs)}ms ${Math.round(fps)}fps${SWAP ? ' swap' : ''}`;
+    `${MODEL}/${delegate} ${Math.round(inferMs)}ms ${Math.round(fps)}fps 그래픽:${scene.quality}${SWAP ? ' swap' : ''}`;
 }
 
 $('camBtn').classList.toggle('on', camOn);
