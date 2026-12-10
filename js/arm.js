@@ -122,3 +122,52 @@ export class OneEuro3 {
     this.x = null;
   }
 }
+
+// ── 시작할 때 친 6번(양손 × 스트레이트·훅·어퍼컷)으로 "내 펀치 → 화면" 매핑 만들기 ──
+export const TYPES = ['straight', 'hook', 'uppercut'];
+
+// 손목 위치 → 특징 벡터 [바깥, 위, 앞, 팔 펴짐] (미터)
+export function feat(w) {
+  return [w.out, w.up, w.fwd, Math.hypot(w.out, w.up, w.fwd)];
+}
+export const sub = (a, b) => a.map((v, i) => v - b[i]);
+const dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
+const norm = (a) => Math.sqrt(dot(a, a));
+export const fnorm = norm;
+
+function inv(A) {
+  const n = A.length, M = A.map((r, i) => [...r, ...Array.from({ length: n }, (_, j) => (i === j ? 1 : 0))]);
+  for (let c = 0; c < n; c++) {
+    let p = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    [M[c], M[p]] = [M[p], M[c]];
+    const d = M[c][c] || 1e-9;
+    for (let j = 0; j < 2 * n; j++) M[c][j] /= d;
+    for (let r = 0; r < n; r++) if (r !== c) { const f = M[r][c]; for (let j = 0; j < 2 * n; j++) M[r][j] -= f * M[c][j]; }
+  }
+  return M.map((r) => r.slice(n));
+}
+
+// deltas: {straight,hook,uppercut} → 4차원 (가드 대비 펀치 끝 특징)
+// targets: {..} → 3차원 (화면 가드 대비 타격점)
+// M0: 3×4 기본 매핑, lam: 기본 매핑 쪽으로 당기는 정도
+// 반환 M (3×4): 화면 변위 = M · 특징 변위.  (S Tᵀ + λ M0)(T Tᵀ + λ I)⁻¹
+export function fitMapping(deltas, targets, M0, lam = 0.004, maxGain = 4) {
+  const T = TYPES.map((k) => deltas[k]), S = TYPES.map((k) => targets[k]);
+  const TT = [0, 1, 2, 3].map((i) => [0, 1, 2, 3].map((j) => T.reduce((s, t) => s + t[i] * t[j], 0) + (i === j ? lam : 0)));
+  const ST = [0, 1, 2].map((i) => [0, 1, 2, 3].map((j) => S.reduce((s, sv, k) => s + sv[i] * T[k][j], 0) + lam * M0[i][j]));
+  const Ti = inv(TT);
+  return ST.map((row) => [0, 1, 2, 3].map((j) => Math.max(-maxGain, Math.min(maxGain, row.reduce((s, v, k) => s + v * Ti[k][j], 0)))));
+}
+export const apply = (M, d) => M.map((row) => dot(row, d));
+
+// 맞는 순간 어떤 펀치였는지: 지금 위치와 최근 움직임 방향이 어느 펀치 기록과 가장 닮았나
+export function classifyTemplate(dNow, dMove, templates) {
+  const cos = (a, b) => dot(a, b) / ((norm(a) * norm(b)) || 1);
+  let best = null, bs = -9;
+  for (const k of TYPES) {
+    const s = cos(dNow, templates[k]) + 0.6 * cos(dMove, templates[k]);
+    if (s > bs) { bs = s; best = k; }
+  }
+  return best;
+}

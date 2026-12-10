@@ -1,5 +1,5 @@
 import { PoseLandmarker, FilesetResolver } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
-import { ArmReader, NAMES } from './arm.js';
+import { ArmReader, NAMES, feat, sub as vsub, fnorm, classifyTemplate } from './arm.js';
 import { createScene } from './scene.js';
 import { createSound } from './sound.js';
 
@@ -12,7 +12,8 @@ const video = $('video'), overlay = $('overlay'), octx = overlay.getContext('2d'
 const center = $('center'), msg = $('msg'), count = $('count'), sub = $('sub');
 const sound = createSound();
 const scene = createScene($('app'), {
-  onHit: (side, type, s) => {
+  onHit: (side, typeByVel, s) => {
+    const type = typeByTemplate(side) || typeByVel;
     sound.hit(type, s);
     $('last').textContent = `${NAMES.hand[side]} ${NAMES.type[type]} · 세기 ${Math.round(s * 100)}%`;
     window.hitLog.push({ time: new Date().toISOString(), side, type, strength: +s.toFixed(2) });
@@ -20,7 +21,17 @@ const scene = createScene($('app'), {
   },
 });
 window.hitLog = [];
-window.debug = { scene };
+
+// 맞은 순간: 지금 손 위치 + 최근 0.15초 움직임이 6번 보정 때 친 펀치 중 어느 것과 닮았나
+function typeByTemplate(side) {
+  const c = calibData && calibData[side];
+  const h = hist[side];
+  if (!c || !c.templates || !h.length) return null;
+  const now = h[h.length - 1];
+  const before = h.find((x) => now.t - x.t <= 150) || h[0];
+  return classifyTemplate(now.d, vsub(now.d, before.d), c.templates);
+}
+window.debug = { scene, onPose: (...a) => onPose(...a), get phase() { return phase; }, get calibData() { return calibData; } };
 
 let landmarker = null, started = false, delegate = '';
 let phase = 'idle'; // idle → calib → play
@@ -29,6 +40,8 @@ let camOn = params.get("cam") !== "0"; // 셀카 미리보기 기본으로 켬 (
 let inferMs = 0, latMs = 0, fps = 0, fpsN = 0, fpsT = performance.now();
 let lastPose = null;
 let reader = new ArmReader();
+let calibData = null; // 가드 보정값 (scene과 같은 객체: 펀치 보정 뒤 M, templates가 붙음)
+const hist = { left: [], right: [] }; // 맞은 순간 펀치 종류 판정용 최근 손목 특징
 const swap = (o) => (SWAP && o ? { left: o.right, right: o.left } : o);
 
 function show(m, c = '', s = null) {
@@ -109,11 +122,67 @@ function onPose(res, t) {
   lastPose = p;
   draw(lm);
   if (phase === 'calib') return stepCalib(p, t);
-  if (phase !== 'play' || !p) return;
+  if ((phase !== 'play' && phase !== 'punchcal') || !p) return;
   for (const side of ['left', 'right']) {
     const a = p.arms[side];
-    if (a.ok) scene.updateArm(side, a.wr, a.el, t);
+    if (!a.ok) continue;
+    scene.updateArm(side, a.wr, a.el, t);
+    const h = hist[side];
+    h.push({ t, d: vsub(feat(a.wr), calibData[side].g4) });
+    while (h.length && t - h[0].t > 300) h.shift();
   }
+  if (phase === 'punchcal') stepPunchCal(p, t);
+}
+
+// ── 펀치 6번 보정: 양손 × 스트레이트·훅·어퍼컷을 한 번씩 쳐서 "내 펀치 끝"을 기록
+const STEPS = [['left', 'straight'], ['right', 'straight'], ['left', 'hook'], ['right', 'hook'], ['left', 'uppercut'], ['right', 'uppercut']];
+let pc = null;
+function startPunchCal() {
+  phase = 'punchcal';
+  pc = { i: 0, st: 'wait', peaks: { left: {}, right: {} }, max: 0, peak: null, t0: 0, tDone: 0 };
+  scene.setHits(false);
+  center.classList.add('top');
+  $('skipBtn').hidden = false;
+  promptStep();
+}
+function promptStep(hint) {
+  const [side, type] = STEPS[pc.i];
+  show(`${NAMES.hand[side]} ${NAMES.type[type]}!`, `${pc.i + 1} / 6`, hint || '가드에서 한 번 세게 치고 가드로 돌아와.');
+}
+function stepPunchCal(p, t) {
+  const [side, type] = STEPS[pc.i];
+  const other = side === 'left' ? 'right' : 'left';
+  const a = p.arms[side], o = p.arms[other];
+  if (!a.ok) return;
+  const n = fnorm(vsub(feat(a.wr), calibData[side].g4));
+  const no = o.ok ? fnorm(vsub(feat(o.wr), calibData[other].g4)) : 0;
+  if (pc.st === 'wait') {
+    if (n > 0.1) Object.assign(pc, { st: 'punch', max: n, peak: { ...a.wr }, t0: t });
+    else if (no > 0.14) promptStep(`그건 ${NAMES.hand[other]}이야. ${NAMES.hand[side]}으로!`);
+  } else if (pc.st === 'punch') {
+    if (n > pc.max) Object.assign(pc, { max: n, peak: { ...a.wr } });
+    if ((n < pc.max * 0.5 && t - pc.t0 > 80) || t - pc.t0 > 1200) {
+      if (pc.max < 0.13) { pc.st = 'wait'; return promptStep('조금 더 크게 쳐 봐.'); }
+      pc.peaks[side][type] = pc.peak;
+      Object.assign(pc, { st: 'cool', tDone: t });
+      show('좋아! ✓', `${pc.i + 1} / 6`, '가드로 돌아와.');
+    }
+  } else if (pc.st === 'cool' && t - pc.tDone > 500 && n < 0.08) {
+    pc.i++;
+    if (pc.i >= STEPS.length) return finishPunchCal(true);
+    pc.st = 'wait';
+    promptStep();
+  }
+}
+function finishPunchCal(ok) {
+  if (ok) scene.setPunchCalib(pc.peaks);
+  scene.setHits(true);
+  phase = 'play';
+  center.classList.remove('top');
+  center.classList.add('hide');
+  $('skipBtn').hidden = true;
+  setCam(camOn);
+  $('last').textContent = ok ? '샌드백을 쳐 봐' : '샌드백을 쳐 봐 (펀치 보정 건너뜀)';
 }
 
 function resetCalib(m, s) {
@@ -131,16 +200,17 @@ function stepCalib(p, t) {
     reader = new ArmReader();
     const c = swap(reader.calibrate(calibState.samples));
     if (!c) return resetCalib('다시 한 번', '가드 자세로 가만히 있어 줘.');
+    calibData = c;
     scene.setCalib(c);
-    phase = 'play';
-    center.classList.add('hide');
-    setCam(camOn);
-    $('last').textContent = '샌드백을 쳐 봐';
+    hist.left = []; hist.right = [];
+    startPunchCal();
   }
 }
 
 function startCalib() {
   phase = 'calib';
+  center.classList.remove('top');
+  $('skipBtn').hidden = true;
   calibState = { start: null, samples: [] };
   setCam(camOn);
   show('가드 자세 잡아 봐', '', '두 주먹을 턱 앞에 붙이고 가만히.');
@@ -182,6 +252,7 @@ function draw(lm) {
 
 $('camBtn').classList.toggle('on', camOn);
 $('camBtn').onclick = (e) => { e.stopPropagation(); setCam(!camOn); };
+$('skipBtn').onclick = (e) => { e.stopPropagation(); if (phase === 'punchcal') finishPunchCal(false); };
 $('calBtn').onclick = (e) => { e.stopPropagation(); if (started) startCalib(); };
 
 async function begin() {

@@ -1,23 +1,8 @@
 // node test/arm.test.mjs — 가짜 몸으로 readPose/classifyHit 확인
 // (실제 카메라 정확도 보장 아님: 계산이 의도대로 도는지만 확인)
-import { ArmReader, classifyHit, OneEuro3 } from '../js/arm.js';
+import { ArmReader, classifyHit, OneEuro3, fitMapping, apply, classifyTemplate } from '../js/arm.js';
 
-const D = 1.6;
-// 월드(m): x=영상 오른쪽, y=아래, z=카메라 쪽 음수. 사람 왼쪽 = +x
-export function makeFrame(arms) {
-  const w = Array.from({ length: 33 }, () => ({ x: 0, y: 0, z: 0 }));
-  w[11] = { x: 0.18, y: -0.45, z: 0 };
-  w[12] = { x: -0.18, y: -0.45, z: 0 };
-  for (const [side, s] of [['left', 1], ['right', -1]]) {
-    const a = arms[side];
-    w[side === 'left' ? 13 : 14] = { x: s * a.el[0], y: a.el[1], z: a.el[2] };
-    w[side === 'left' ? 15 : 16] = { x: s * a.wr[0], y: a.wr[1], z: a.wr[2] };
-  }
-  // 약한 원근: 깊이가 가까우면 조금 커짐
-  for (const i of [23, 24]) w[i] = { x: i === 23 ? 0.12 : -0.12, y: 0, z: 0 }; // 엉덩이
-  const lm = w.map((p) => ({ x: 0.5 + (p.x / (D + p.z * 0.15)) * 0.9, y: 0.5 + ((p.y + 0.3) / (D + p.z * 0.15)) * 0.9, visibility: 0.99 }));
-  return { lm, wlm: w };
-}
+import { makeFrame } from './synth.mjs';
 
 let fail = 0;
 const check = (name, ok, info = '') => { console.log(ok ? 'PASS' : 'FAIL', name, info); if (!ok) fail++; };
@@ -54,4 +39,23 @@ check('OneEuro 정지 떨림 감소', out < raw * 0.6, `${(out / raw).toFixed(2)
 let r;
 for (let i = 1; i <= 3; i++) r = fe.filter({ x: 0.5 * i / 3, y: 0, z: 0 }, (t += 33));
 check('OneEuro 빠른 이동 추종', r.x > 0.35, `3프레임 뒤 ${r.x.toFixed(2)}/0.50`);
+// 6번 보정 매핑: 기록한 펀치 끝이 정확히 화면 타격점으로 가고, 기본 매핑과 너무 다르지 않게
+{
+  const deltas = { straight: [-0.03, -0.05, 0.30, 0.28], hook: [-0.20, -0.02, 0.10, 0.12], uppercut: [-0.02, 0.15, 0.12, 0.16] };
+  const targets = { straight: [0.08, 0.05, -0.32], hook: [0.07, 0.11, -0.36], uppercut: [0.07, 0.23, -0.34] };
+  const M0 = [[-1.3, 0, 0, 0], [0, 1, 0, 0], [0, 0, -0.75, -0.75]];
+  const M = fitMapping(deltas, targets, M0);
+  const err = Math.max(...Object.keys(targets).map((k) => Math.max(...apply(M, deltas[k]).map((v, i) => Math.abs(v - targets[k][i])))));
+  check('보정 매핑: 기록한 펀치 → 타격점', err < 0.05, `최대 오차 ${(err * 100).toFixed(1)}cm`);
+  const g = apply(M, [0, 0, 0, 0]);
+  check('보정 매핑: 가드는 가드 그대로', Math.max(...g.map(Math.abs)) < 1e-9);
+  const small = apply(M, [0.01, 0.01, 0.01, 0.01]);
+  check('보정 매핑: 작은 떨림은 작게', Math.hypot(...small) < 0.06, `${(Math.hypot(...small) * 100).toFixed(1)}cm`);
+  // 같은 두 펀치를 거의 똑같이 친 경우(나쁜 보정)에도 폭주하지 않음
+  const bad = fitMapping({ ...deltas, uppercut: [-0.03, -0.04, 0.29, 0.28] }, targets, M0);
+  check('보정 매핑: 비슷한 펀치 두 개여도 안 터짐', bad.flat().every((v) => Math.abs(v) <= 4));
+  check('종류: 스트레이트', classifyTemplate([-0.03, -0.04, 0.25, 0.24], [0, -0.02, 0.2, 0.2], deltas) === 'straight');
+  check('종류: 훅', classifyTemplate([-0.15, 0, 0.08, 0.1], [-0.15, 0, 0.03, 0.02], deltas) === 'hook');
+  check('종류: 어퍼컷', classifyTemplate([-0.02, 0.12, 0.1, 0.13], [0, 0.2, 0.05, 0.08], deltas) === 'uppercut');
+}
 process.exit(fail ? 1 : 0);

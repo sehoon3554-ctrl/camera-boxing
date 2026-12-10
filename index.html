@@ -26,12 +26,15 @@
   #center { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
     text-align: center; background: #0007; padding: 24px; }
   #center.hide { display: none; }
+  #center.top { justify-content: flex-start; padding-top: 18vh; background: linear-gradient(#000a, #0000 55%); pointer-events: none; }
+  #center.top #msg { font-size: 34px; text-shadow: 0 2px 8px #000; }
+  #skipBtn { pointer-events: auto; margin-top: 18px; padding: 8px 14px; border-radius: 10px; border: 1px solid #fff5; background: #0008; color: #fffc; font-size: 13px; }
   #msg { font-size: 26px; font-weight: 800; }
   #count { font-size: 72px; font-weight: 900; margin-top: 10px; }
   #sub { font-size: 14px; opacity: .8; margin-top: 12px; line-height: 1.5; max-width: 320px; }
 </style>
 <script type="importmap">
-{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/" } }
 </script>
 </head>
 <body>
@@ -39,7 +42,7 @@
 <div id="hud"><div id="last">샌드백을 쳐 봐</div><div id="lat">지연 – ms</div></div>
 <div id="btns"><button id="calBtn" title="다시 보정">↺</button><button id="camBtn" title="카메라 보기">📷</button></div>
 <div id="camBox"><div id="mirror"><video id="video" playsinline muted autoplay></video><canvas id="overlay"></canvas></div><pre id="debugText"></pre></div>
-<div id="center"><div id="msg">불러오는 중…</div><div id="count"></div><div id="sub">폰을 1~2m 앞에 세워 두고, 상체와 두 팔이 화면에 들어오게 서 줘.</div></div>
+<div id="center"><div id="msg">불러오는 중…</div><div id="count"></div><div id="sub">폰을 1~2m 앞에 세워 두고, 상체와 두 팔이 화면에 들어오게 서 줘.</div><button id="skipBtn" hidden>펀치 보정 건너뛰기</button></div>
 <script type="module" src="js/main.js"></script>
 </body>
 </html>
