@@ -4,13 +4,13 @@
 
 - 빌드 없음: `index.html` + `js/*.js`, three.js·MediaPipe는 CDN
 - 실행: GitHub Pages(HTTPS)에서 열기. 로컬은 `python3 -m http.server` 후 `localhost`로 (카메라는 HTTPS나 localhost에서만 켜짐)
-- URL 옵션: `?model=lite` (가벼운 포즈 모델), `?swap=1` (왼손/오른손이 반대로 잡힐 때)
-- 분류기 테스트(가짜 데이터): `node test/punch.test.mjs`
-- 콘솔에서 `punchLog` 로 최근 펀치의 점수·특징값 확인
+- URL 옵션: `?model=full` (정확하지만 느린 포즈 모델, 기본은 lite), `?swap=1` (왼손/오른손이 반대로 잡힐 때)
+- 테스트(가짜 데이터): `node test/arm.test.mjs`
+- 콘솔에서 `hitLog` 로 최근 타격 확인
 
 | 파일 | 역할 |
 |---|---|
-| `js/punch.js` | 랜드마크 → 팔 특징값 → 펀치 시작/끝 감지 → 종류 분류 (DOM 없음) |
+| `js/arm.js` | 랜드마크 → 어깨 기준 손목·팔꿈치 위치(미터), 보정, 떨림 필터, 타격 순간 펀치 종류 (DOM 없음) |
 | `js/main.js` | 카메라, MediaPipe, 보정(가드 3초), HUD, 뼈대 표시 |
-| `js/scene.js` | three.js 1인칭 팔·샌드백·화면 흔들림 |
+| `js/scene.js` | three.js 1인칭 팔(실시간 추종)·샌드백 충돌·흔들림 |
 | `js/sound.js` | WebAudio로 합성한 "퍽" 소리 |

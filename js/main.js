@@ -1,28 +1,33 @@
 import { PoseLandmarker, FilesetResolver } from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
-import { PunchDetector, frameFeatures, NAMES, CONFIG } from './punch.js';
+import { readPose, calibrate, NAMES } from './arm.js';
 import { createScene } from './scene.js';
 import { createSound } from './sound.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
-const MODEL = params.get('model') === 'lite' ? 'lite' : 'full'; // ?model=lite 로 가벼운 모델
+const MODEL = params.get('model') === 'full' ? 'full' : 'lite'; // 반응 속도 우선 → lite 기본, ?model=full
 const SWAP = params.get('swap') === '1'; // 왼손/오른손이 반대로 잡히면 ?swap=1
-const SMOOTH = 0.6; // 랜드마크 지수평활 (1=평활 없음)
 
 const video = $('video'), overlay = $('overlay'), octx = overlay.getContext('2d');
 const center = $('center'), msg = $('msg'), count = $('count'), sub = $('sub');
 const sound = createSound();
-const scene = createScene($('app'), { onImpact: (side, type, s) => sound.hit(type, s) });
-const detector = new PunchDetector(CONFIG);
-window.punchLog = []; // 콘솔에서 확인용
-window.debug = { scene, detector };
+const scene = createScene($('app'), {
+  onHit: (side, type, s) => {
+    sound.hit(type, s);
+    $('last').textContent = `${NAMES.hand[side]} ${NAMES.type[type]} · 세기 ${Math.round(s * 100)}%`;
+    window.hitLog.push({ time: new Date().toISOString(), side, type, strength: +s.toFixed(2) });
+    if (window.hitLog.length > 100) window.hitLog.shift();
+  },
+});
+window.hitLog = [];
+window.debug = { scene };
 
 let landmarker = null, started = false;
 let phase = 'idle'; // idle → calib → play
-let calib = { start: null, samples: [] };
+let calibState = { start: null, samples: [] };
 let camOn = false;
-let smooth = null;
-let inferMs = 0, fps = 0, fpsN = 0, fpsT = performance.now();
+let inferMs = 0, latMs = 0, fps = 0, fpsN = 0, fpsT = performance.now();
+let lastPose = null;
 
 function show(m, c = '', s = null) {
   center.classList.remove('hide');
@@ -60,85 +65,76 @@ async function loadModel() {
 async function startCamera() {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
-    video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
+    video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60, min: 24 } },
   });
   video.srcObject = stream;
   await video.play();
 }
 
-function smoothLm(prev, cur) {
-  if (!prev) return cur.map((p) => ({ ...p }));
-  return cur.map((p, i) => {
-    const q = prev[i];
-    return { x: q.x + SMOOTH * (p.x - q.x), y: q.y + SMOOTH * (p.y - q.y), z: q.z + SMOOTH * (p.z - q.z), visibility: p.visibility };
-  });
-}
-
+// 새 카메라 프레임이 올 때마다 즉시 처리
 let lastVideoTime = -1;
-function loop() {
+function onVideoFrame(_now, meta) {
   if (landmarker && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
     lastVideoTime = video.currentTime;
     const t = performance.now();
     const res = landmarker.detectForVideo(video, t);
-    inferMs = inferMs * 0.8 + (performance.now() - t) * 0.2;
+    const t1 = performance.now();
+    inferMs = inferMs * 0.8 + (t1 - t) * 0.2;
+    // 지연 = 카메라가 찍은 순간 → 처리 끝 (브라우저가 촬영 시각을 줄 때만)
+    if (meta && meta.captureTime) latMs = latMs * 0.8 + (t1 - meta.captureTime) * 0.2;
     fpsN++;
-    if (t - fpsT > 1000) { fps = (fpsN * 1000) / (t - fpsT); fpsN = 0; fpsT = t; }
+    if (t - fpsT > 1000) {
+      fps = (fpsN * 1000) / (t - fpsT);
+      fpsN = 0;
+      fpsT = t;
+      $('lat').textContent = `${latMs ? `지연 ${Math.round(latMs)}ms · ` : ''}추론 ${Math.round(inferMs)}ms · ${Math.round(fps)}fps`;
+    }
     onPose(res, t);
   }
-  if ('requestVideoFrameCallback' in video) video.requestVideoFrameCallback(loop);
-  else requestAnimationFrame(loop);
+  if ('requestVideoFrameCallback' in video) video.requestVideoFrameCallback(onVideoFrame);
+  else requestAnimationFrame(() => onVideoFrame());
 }
 
 function onPose(res, t) {
   const lm = res.landmarks && res.landmarks[0];
   const wl = res.worldLandmarks && res.worldLandmarks[0];
-  if (!lm || !wl) {
-    smooth = null;
-    draw(null);
-    if (phase === 'calib') resetCalib('몸이 안 보여', '상체와 두 팔이 화면에 들어오게 서 줘.');
-    return;
-  }
-  smooth = { lm: smoothLm(smooth && smooth.lm, lm), wl: smoothLm(smooth && smooth.wl, wl) };
-  const f = frameFeatures(smooth.lm, smooth.wl, video.videoWidth / video.videoHeight);
-  if (f && SWAP) f.arms = { left: f.arms.right, right: f.arms.left };
-  draw(smooth.lm);
-
-  if (phase === 'calib') return stepCalib(f, t);
-  if (phase !== 'play') return;
-  for (const ev of detector.update(f, t)) {
-    scene.punch(ev.hand, ev.type, ev.strength);
-    $('last').textContent = `${NAMES.hand[ev.hand]} ${NAMES.type[ev.type]} · 세기 ${Math.round(ev.strength * 100)}%`;
-    window.punchLog.push({ time: new Date().toISOString(), ...ev });
-    if (window.punchLog.length > 100) window.punchLog.shift();
-    console.log('[punch]', ev.hand, ev.type, ev.scores, ev.feats);
-    $('lat').textContent = `인식 ${Math.round(ev.latency)}ms · 추론 ${Math.round(inferMs)}ms · ${Math.round(fps)}fps`;
+  const p = lm && wl ? readPose(lm, wl, video.videoWidth / video.videoHeight) : null;
+  if (p && SWAP) p.arms = { left: p.arms.right, right: p.arms.left };
+  lastPose = p;
+  draw(lm);
+  if (phase === 'calib') return stepCalib(p, t);
+  if (phase !== 'play' || !p) return;
+  for (const side of ['left', 'right']) {
+    const a = p.arms[side];
+    if (a.ok) scene.updateArm(side, a.wr, a.el, t);
   }
 }
 
 function resetCalib(m, s) {
-  calib = { start: null, samples: [] };
+  calibState = { start: null, samples: [] };
   show(m, '', s);
 }
 
-function stepCalib(f, t) {
-  if (!f || !f.arms.left.ok || !f.arms.right.ok) return resetCalib('두 팔이 다 보이게', '팔꿈치와 손목까지 화면에 들어와야 해. 조금 뒤로 가 봐.');
-  if (calib.start === null) calib.start = t;
-  const el = t - calib.start;
+function stepCalib(p, t) {
+  if (!p || !p.arms.left.ok || !p.arms.right.ok) return resetCalib('두 팔이 다 보이게', '팔꿈치와 손목까지 화면에 들어와야 해. 조금 뒤로 가 봐.');
+  if (calibState.start === null) calibState.start = t;
+  const el = t - calibState.start;
   show('가드 자세 잡아 봐', String(Math.max(1, Math.ceil(3 - el / 1000))), '두 주먹을 턱 앞에 붙이고 가만히.');
-  if (el > 1500) calib.samples.push(f);
+  if (el > 1500) calibState.samples.push(p);
   if (el >= 3000) {
-    if (detector.calibrate(calib.samples)) {
-      phase = 'play';
-      center.classList.add('hide');
-      setCam(camOn);
-      $('last').textContent = '펀치를 내 봐';
-    } else resetCalib('다시 한 번', '가드 자세로 가만히 있어 줘.');
+    const c = calibrate(calibState.samples);
+    if (!c) return resetCalib('다시 한 번', '가드 자세로 가만히 있어 줘.');
+    scene.setCalib(c);
+    phase = 'play';
+    center.classList.add('hide');
+    setCam(camOn);
+    $('last').textContent = '샌드백을 쳐 봐';
   }
 }
 
 function startCalib() {
   phase = 'calib';
-  calib = { start: null, samples: [] };
+  calibState = { start: null, samples: [] };
   setCam(camOn);
   show('가드 자세 잡아 봐', '', '두 주먹을 턱 앞에 붙이고 가만히.');
 }
@@ -153,7 +149,7 @@ function draw(lm) {
   if (lm) {
     octx.lineWidth = Math.max(2, w / 160);
     for (const [a, b] of BONES) {
-      // 사람 기준 왼쪽(11,13,15)=초록, 오른쪽=주황
+      // 사람 기준 왼쪽(홀수 번호)=초록, 오른쪽=주황
       octx.strokeStyle = a % 2 && b % 2 && a < 23 ? '#3f6' : !(a % 2) && !(b % 2) && a < 23 ? '#fa3' : '#fff';
       octx.beginPath();
       octx.moveTo(lm[a].x * w, lm[a].y * h);
@@ -161,19 +157,18 @@ function draw(lm) {
       octx.stroke();
     }
     for (const i of [11, 12, 13, 14, 15, 16]) {
-      octx.fillStyle = lm[i].visibility > 0.35 ? '#fff' : '#f33';
+      octx.fillStyle = lm[i].visibility > 0.3 ? '#fff' : '#f33';
       octx.beginPath();
       octx.arc(lm[i].x * w, lm[i].y * h, octx.lineWidth * 1.6, 0, Math.PI * 2);
       octx.fill();
     }
   }
-  const a = detector.arms;
-  const last = window.punchLog[window.punchLog.length - 1];
+  const f = (v) => `${v.out.toFixed(2)} ${v.up.toFixed(2)} ${v.fwd.toFixed(2)}`;
+  const last = window.hitLog[window.hitLog.length - 1];
   $('debugText').textContent =
-    `L ${a.left.mode.padEnd(7)} act ${a.left.act.toFixed(2)} v ${a.left.v.toFixed(1)}\n` +
-    `R ${a.right.mode.padEnd(7)} act ${a.right.act.toFixed(2)} v ${a.right.v.toFixed(1)}\n` +
-    (last ? `${last.hand} ${last.type} ${JSON.stringify(last.scores)}\n${JSON.stringify(last.feats)}` : '') +
-    `\n${MODEL} · ${Math.round(inferMs)}ms · ${Math.round(fps)}fps${SWAP ? ' · swap' : ''}`;
+    (lastPose ? `L 손목(밖 위 앞) ${f(lastPose.arms.left.wr)}\nR 손목(밖 위 앞) ${f(lastPose.arms.right.wr)}\n` : '몸 없음\n') +
+    (last ? `마지막: ${last.side} ${last.type} ${last.strength}\n` : '') +
+    `${MODEL} · 추론 ${Math.round(inferMs)}ms · ${Math.round(fps)}fps${SWAP ? ' · swap' : ''}`;
 }
 
 $('camBtn').onclick = (e) => { e.stopPropagation(); setCam(!camOn); };
@@ -194,7 +189,7 @@ async function begin() {
   if (!landmarker) show('모델 불러오는 중…');
   await modelReady;
   startCalib();
-  loop();
+  onVideoFrame();
 }
 
 const modelReady = loadModel().then(

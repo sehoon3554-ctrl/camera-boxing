@@ -1,11 +1,10 @@
 // 1인칭 샌드백 장면 (three.js)
 import * as THREE from 'three';
+import { OneEuro3, classifyHit } from './arm.js';
 
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
-const ease = (t) => 1 - (1 - t) * (1 - t);
-const bez = (a, c, b, u) => a.clone().multiplyScalar((1 - u) ** 2).add(c.clone().multiplyScalar(2 * (1 - u) * u)).add(b.clone().multiplyScalar(u * u));
 
-export function createScene(container, { onImpact } = {}) {
+export function createScene(container, { onHit } = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   container.appendChild(renderer.domElement);
@@ -38,7 +37,7 @@ export function createScene(container, { onImpact } = {}) {
   // ── 샌드백: pivot(천장 고리) → bounce(위아래) → body
   const bag = { ax: 0, wx: 0, az: 0, wz: 0, ay: 0, wy: 0, by: 0, vy: 0, flash: 0, squash: 0 };
   const pivot = new THREE.Object3D();
-  pivot.position.set(0, 2.95, -1.15);
+  pivot.position.set(0, 2.95, -0.98);
   scene.add(pivot);
   const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.55, 6), new THREE.MeshStandardMaterial({ color: 0x777777, metalness: 0.6, roughness: 0.4 }));
   rope.position.y = -0.275;
@@ -59,18 +58,23 @@ export function createScene(container, { onImpact } = {}) {
   stripe.rotation.y = 0;
   body.add(stripe);
 
-  // ── 팔
+
+  // ── 팔: 카메라에서 읽은 내 손목·팔꿈치를 그대로 따라감
   const skin = new THREE.MeshStandardMaterial({ color: 0xc98c6a, roughness: 0.75 });
   const glove = new THREE.MeshStandardMaterial({ color: 0xc81e1e, roughness: 0.35, metalness: 0.05 });
   const cuffMat = new THREE.MeshStandardMaterial({ color: 0xf2f2f2, roughness: 0.6 });
   const up = V(0, 1, 0);
+  const GLOVE_R = 0.085, BAG_R = 0.28, BAG_HALF = 0.575;
+  const REACH = 0.84; // 화면 팔 길이 (위팔+아래팔)
+  const HIT_MIN_SPEED = 0.6; // m/s — 이보다 천천히 닿으면 소리 없이 그냥 닿기만
+  let calib = null;
 
   function makeArm(side) {
     const m = side === 'left' ? -1 : 1;
     const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.044, 1, 12), skin);
     const fore = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.038, 1, 12), skin);
     const g = new THREE.Group();
-    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.085, 24, 18), glove);
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(GLOVE_R, 24, 18), glove);
     ball.scale.set(1, 0.92, 1.25);
     g.add(ball);
     const thumb = new THREE.Mesh(new THREE.SphereGeometry(0.034, 12, 10), glove);
@@ -81,19 +85,83 @@ export function createScene(container, { onImpact } = {}) {
     cuff.position.z = 0.105;
     g.add(cuff);
     scene.add(upper, fore, g);
-    const L1 = 0.42, L2 = 0.42;
     const S = V(m * 0.24, 1.3, -0.1);
     const guard = V(m * 0.13, 1.37, -0.44);
-    // 펀치 경로 (가드 → 제어점 → 타격점), 팔꿈치 방향(pole)
-    const P = {
-      straight: { c: V(m * 0.09, 1.48, -0.62), hit: V(m * 0.04, 1.52, -0.83), pole: V(m * 1, -1, 0.3) },
-      hook: { c: V(m * 0.62, 1.52, -0.62), hit: V(m * 0.2, 1.5, -0.84), pole: V(m * 1, 0.7, 0.1) },
-      uppercut: { c: V(m * 0.1, 0.98, -0.62), hit: V(m * 0.06, 1.43, -0.82), pole: V(m * 0.4, -1, 0.7) },
+    const guardEl = V(m * 0.36, 1.1, -0.3);
+    return {
+      side, m, upper, fore, g, S, guard, guardEl, L1: REACH / 2, L2: REACH / 2,
+      off: V(0, 0, 0),
+      tG: guard.clone(), tE: guardEl.clone(), // 목표(카메라 기준)
+      dG: guard.clone(), dE: guardEl.clone(), // 화면에 그리는 값
+      fG: new OneEuro3(1.5, 0.6), fE: new OneEuro3(1.0, 0.4),
+      prevG: null, prevT: 0, vel: V(0, 0, 0), touching: false, lastHit: 0, lastSeen: 0,
     };
-    const guardPole = V(m * 0.8, -1, 0.4);
-    return { side, m, upper, fore, g, S, guard, P, guardPole, L1, L2, anim: null };
   }
   const arms = { left: makeArm('left'), right: makeArm('right') };
+
+  // 내 팔(미터, 어깨 기준) → 화면 좌표. 보정 때의 가드가 화면 가드 위치에 오도록 평행이동
+  function mapRel(a, r) {
+    const k = REACH / calib[a.side].lenM;
+    return V(a.m * r.out * k, r.up * k, -r.fwd * k).add(a.S);
+  }
+  function setCalib(c) {
+    calib = c;
+    for (const a of Object.values(arms)) {
+      a.off = a.guard.clone().sub(mapRel(a, c[a.side].wr));
+      a.fG.reset(); a.fE.reset();
+      a.prevG = null; a.touching = false;
+    }
+  }
+
+  // 카메라 프레임마다 호출. wr/el: {out, up, fwd} 미터, t: ms
+  function updateArm(side, wr, el, t) {
+    if (!calib) return;
+    const a = arms[side];
+    let G = V(...Object.values(a.fG.filter(mapRel(a, wr).add(a.off), t)));
+    const E = V(...Object.values(a.fE.filter(mapRel(a, el).add(a.off), t)));
+    const d = G.clone().sub(a.S);
+    if (d.length() > REACH) G = a.S.clone().addScaledVector(d.normalize(), REACH);
+    if (a.prevG) {
+      const dt = Math.max(0.008, (t - a.prevT) / 1000);
+      a.vel.lerp(G.clone().sub(a.prevG).divideScalar(dt), 0.7);
+    }
+    a.prevG = G.clone();
+    a.prevT = t;
+    a.tG.copy(G);
+    a.tE.copy(E);
+    a.lastSeen = performance.now();
+    checkHit(a);
+  }
+
+  const q = new THREE.Quaternion();
+  function bagLocal(p) {
+    body.updateMatrixWorld();
+    return body.worldToLocal(p.clone());
+  }
+
+  function checkHit(a) {
+    const p = bagLocal(a.tG);
+    const rad = Math.hypot(p.x, p.z);
+    const inY = p.y > -BAG_HALF - GLOVE_R && p.y < BAG_HALF;
+    const inside = inY && rad < BAG_R + GLOVE_R;
+    if (inside && !a.touching) {
+      a.touching = true;
+      let n = rad > 1e-4 ? V(p.x / rad, 0, p.z / rad) : V(0, 0, 1);
+      if (p.y < -BAG_HALF) n = V(0, -1, 0); // 밑에서 올려 침
+      n.applyQuaternion(body.getWorldQuaternion(q));
+      const approach = -a.vel.dot(n);
+      const now = performance.now();
+      if (approach > HIT_MIN_SPEED && now - a.lastHit > 120) {
+        a.lastHit = now;
+        const s = Math.min(1, (approach - HIT_MIN_SPEED) / 5) * 0.85 + 0.15;
+        const type = classifyHit(a.vel, a.m);
+        hitBag(a.vel, p, s);
+        onHit && onHit(a.side, type, s);
+      }
+    } else if (!inY || rad > BAG_R + GLOVE_R + 0.03) {
+      a.touching = false; // 떨어져야 다음 타격 인정
+    }
+  }
 
   function limb(mesh, a, b) {
     const d = b.clone().sub(a);
@@ -107,40 +175,31 @@ export function createScene(container, { onImpact } = {}) {
     const dir = G.clone().sub(S).normalize();
     const along = (L1 * L1 - L2 * L2 + d * d) / (2 * d);
     const h = Math.sqrt(Math.max(0, L1 * L1 - along * along));
-    const perp = pole.clone().sub(dir.clone().multiplyScalar(pole.dot(dir))).normalize();
+    let perp = pole.clone().sub(dir.clone().multiplyScalar(pole.dot(dir)));
+    if (perp.lengthSq() < 1e-6) perp = V(0, -1, 0);
+    perp.normalize();
     return { E: S.clone().addScaledVector(dir, along).addScaledVector(perp, h), G: S.clone().addScaledVector(dir, d) };
   }
 
-  function poseArm(a, now) {
-    let G = a.guard.clone().add(V(0, Math.sin(now / 420 + (a.m > 0 ? 1 : 0)) * 0.008, 0));
-    let pole = a.guardPole.clone();
-    const an = a.anim;
-    if (an) {
-      const t = now - an.start;
-      const p = a.P[an.type];
-      const end = bez(a.guard, p.c, p.hit, 1);
-      let w;
-      if (t < an.out) {
-        const u = ease(t / an.out);
-        G = bez(a.guard, p.c, p.hit, u);
-        w = u;
-      } else if (t < an.out + an.hold) {
-        G = end;
-        w = 1;
-      } else {
-        const u = ease(Math.min(1, (t - an.out - an.hold) / an.back));
-        G = end.clone().lerp(a.guard, u);
-        w = 1 - u;
-        if (u >= 1) a.anim = null;
-      }
-      pole.lerp(p.pole, w);
-      if (!an.hit && t >= an.out) {
-        an.hit = true;
-        hitBag(a.side, an.type, an.strength);
-        onImpact && onImpact(a.side, an.type, an.strength);
-      }
+  function poseArm(a, dt) {
+    if (!calib || performance.now() - a.lastSeen > 500) {
+      // 팔이 안 보이면 천천히 가드로
+      a.tG.lerp(a.guard, 1 - Math.exp(-dt * 4));
+      a.tE.lerp(a.guardEl, 1 - Math.exp(-dt * 4));
     }
-    const r = solveElbow(a.S, G, pole, a.L1, a.L2);
+    const k = 1 - Math.exp(-dt / 0.012); // 30fps 카메라 사이를 부드럽게 (≈12ms)
+    a.dG.lerp(a.tG, k);
+    a.dE.lerp(a.tE, k);
+    // 글러브가 샌드백을 뚫고 들어가지 않게 표면에 멈춤
+    const p = bagLocal(a.dG);
+    const rad = Math.hypot(p.x, p.z);
+    if (p.y > -BAG_HALF && p.y < BAG_HALF && rad < BAG_R + GLOVE_R && rad > 1e-4) {
+      p.x *= (BAG_R + GLOVE_R) / rad;
+      p.z *= (BAG_R + GLOVE_R) / rad;
+      a.dG.copy(body.localToWorld(p));
+    }
+    const mid = a.S.clone().add(a.dG).multiplyScalar(0.5);
+    const r = solveElbow(a.S, a.dG, a.dE.clone().sub(mid), a.L1, a.L2);
     limb(a.upper, a.S, r.E);
     limb(a.fore, r.E, r.G);
     a.g.position.copy(r.G);
@@ -148,26 +207,15 @@ export function createScene(container, { onImpact } = {}) {
     a.g.rotateY(Math.PI); // 글러브 앞(-z)이 진행 방향
   }
 
-  function punch(side, type, strength = 0.6) {
-    const s = Math.max(0.15, Math.min(1, strength));
-    arms[side].anim = { type, strength: s, start: performance.now(), out: 200 - 80 * s, hold: 45, back: 260, hit: false };
-  }
-
-  // ── 타격 반응
+  // ── 타격 반응: 글러브 속도 방향으로 밀림
   let shake = { amp: 0, t0: 0 };
-  function hitBag(side, type, s) {
-    const m = side === 'left' ? -1 : 1;
-    if (type === 'straight') {
-      bag.wx += 0.95 * s;
-      bag.wz += -m * 0.08 * s;
-    } else if (type === 'hook') {
-      bag.wz += -m * 1.0 * s; // 왼손 훅 → 오른쪽으로 밀림
-      bag.wy += -m * 1.8 * s;
-      bag.wx += 0.2 * s;
-    } else {
-      bag.vy += 1.25 * s; // 위로 들썩
-      bag.wx += 0.25 * s;
-    }
+  const cl = (x, m) => Math.max(-m, Math.min(m, x));
+  function hitBag(v, p, s) {
+    const c = 0.09;
+    bag.wz += cl(v.x * c, 1.2); // 옆으로 밀면 옆으로 흔들
+    bag.wx += cl(-v.z * c, 1.2); // 앞으로 밀면 뒤로
+    bag.wy += cl((p.z * v.x - p.x * v.z) * c * 6, 1.5); // 옆면을 치면 비틀림
+    if (v.y > 0) bag.vy += Math.min(1.2, v.y * 0.25); // 올려 치면 들썩
     bag.flash = 0.35 + 0.4 * s;
     bag.squash = 0.06 + 0.06 * s;
     shake = { amp: 0.01 + 0.022 * s, t0: performance.now() };
@@ -214,8 +262,8 @@ export function createScene(container, { onImpact } = {}) {
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     stepBag(dt);
-    poseArm(arms.left, now);
-    poseArm(arms.right, now);
+    poseArm(arms.left, dt);
+    poseArm(arms.right, dt);
     const k = Math.max(0, 1 - (now - shake.t0) / 160);
     const a = shake.amp * k * k;
     camera.position.set(camBase.x + (Math.random() - 0.5) * 2 * a, camBase.y + (Math.random() - 0.5) * 2 * a, camBase.z);
@@ -224,5 +272,5 @@ export function createScene(container, { onImpact } = {}) {
     renderer.render(scene, camera);
   });
 
-  return { punch, arms };
+  return { updateArm, setCalib, arms };
 }
